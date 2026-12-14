@@ -486,75 +486,119 @@ function dashboardView() {
     }
 
     async function playUrl(u) {
-      if (!u) return;
-      if (audio.src !== u) audio.src = u;
-      try {
-        await audio.play();
-        btnPlay.innerHTML = '<i class="fas fa-pause"></i><span>Pause</span>';
-        showActivity('Now Playing', 'info', { sticky: true });
-      } catch {
-        btnPlay.innerHTML = '<i class="fas fa-play"></i><span>Play</span>';
-        showActivity('Tap to play', 'success');
-      }
-    }
+  if (!u) return false;
+
+  if (audio.src !== u) {
+    audio.pause();
+    audio.src = u;
+  }
+
+  try {
+    await audio.play();
+    btnPlay.innerHTML = '<i class="fas fa-pause"></i><span>Pause</span>';
+    showActivity('Now Playing', 'info', { sticky: true });
+    return true;
+  } catch {
+    btnPlay.innerHTML = '<i class="fas fa-play"></i><span>Play</span>';
+    showActivity('Tap to play', 'error');
+    return false;
+  }
+}
 
     async function resolveStream(t) {
-      state.loading = true;
-      showActivity('Preparing playback...', 'info', { sticky: true });
+  state.loading = true;
+  state.streamUrl = '';
+  state.needsFile = false;
 
-      // Prefer previously uploaded copy (user-provided).
-      if (applyCachedUploadIfAny(t)) {
-        state.loading = false;
-        showActivity('Ready', 'success');
-        return;
-      }
+  hint.textContent = 'Memuat lagu, mohon tunggu...';
+  btnPlay.disabled = true;
+  btnPlay.innerHTML = '<i class="fas fa-spinner fa-spin"></i><span>Memuat...</span>';
 
-      const preferred = String(t?.preview || '').trim();
-      if (preferred) {
-        state.streamUrl = preferred;
-        state.needsFile = false;
-        btnDownload.disabled = false;
-        btnDownload.innerHTML = '<i class="fas fa-download"></i><span>Download</span>';
-        btnPlay.disabled = false;
-        btnPlay.innerHTML = '<i class="fas fa-play"></i><span>Play</span>';
-        state.loading = false;
-        showActivity('Ready', 'success');
-        await playUrl(preferred);
-        return;
-      }
+  btnDownload.disabled = true;
+  btnDownload.innerHTML = '<i class="fas fa-spinner fa-spin"></i><span>Memuat...</span>';
 
-      try {
-        const info = await apiGet('/spotify/download', { url: t?.url || '' });
-        const u = String(info.download || '').trim();
-        if (!u) throw new Error('Download link not available');
-        state.streamUrl = u;
-        state.needsFile = false;
+  showActivity('Memuat lagu...', 'info', { sticky: true });
 
-        btnDownload.disabled = false;
-        btnDownload.innerHTML = '<i class="fas fa-download"></i><span>Download</span>';
-        btnPlay.disabled = false;
-        btnPlay.innerHTML = '<i class="fas fa-play"></i><span>Play</span>';
-        state.loading = false;
-        showActivity('Ready', 'success');
+  // Gunakan audio yang pernah diunggah dan tersimpan di cache.
+  if (applyCachedUploadIfAny(t)) {
+    state.loading = false;
+    hint.textContent = 'Audio tersimpan. Tekan Play untuk memutar.';
+    showActivity('Ready', 'success');
+    return;
+  }
 
-        const sub = [info.artist, info.album].filter(Boolean).join(' • ');
-        if (info.title) titleWrap.querySelector('.np-title').textContent = info.title;
-        if (sub) titleWrap.querySelector('.np-sub').textContent = sub;
-        if (info.thumbnail) artImg.src = info.thumbnail;
+  // 1. Utamakan lagu penuh dari Spotmate.
+  try {
+    const info = await apiGet('/spotify/download', {
+      url: t?.url || ''
+    });
 
-        await playUrl(u);
-      } catch {
-        state.loading = false;
-        state.streamUrl = '';
-        state.needsFile = true;
-        btnPlay.disabled = false;
-        btnPlay.innerHTML = '<i class="fas fa-cloud-arrow-up"></i><span>Choose MP3</span>';
-        btnDownload.disabled = true;
-        btnDownload.innerHTML = '<i class="fas fa-triangle-exclamation"></i><span>Failed</span>';
-        hint.textContent = 'Pilih file MP3 dari device, akan di-upload lalu diputar full.';
-        showActivity('Need local file', 'error');
-      }
+    const fullUrl = String(info?.download || '').trim();
+    if (!fullUrl) throw new Error('Full audio unavailable');
+
+    state.streamUrl = fullUrl;
+    state.needsFile = false;
+
+    const sub = [info.artist, info.album].filter(Boolean).join(' • ');
+    if (info.title) {
+      titleWrap.querySelector('.np-title').textContent = info.title;
     }
+    if (sub) {
+      titleWrap.querySelector('.np-sub').textContent = sub;
+    }
+    if (info.thumbnail) artImg.src = info.thumbnail;
+
+    if (await playUrl(fullUrl)) {
+      state.loading = false;
+
+      btnDownload.disabled = false;
+      btnDownload.innerHTML = '<i class="fas fa-download"></i><span>Download</span>';
+
+      hint.textContent = 'Memutar lagu penuh.';
+      return;
+    }
+
+    throw new Error('Full audio playback failed');
+  } catch {
+    // Jika Spotmate gagal, lanjut ke preview Spotify.
+  }
+
+  // 2. Gunakan preview Spotify sebagai cadangan.
+  const previewUrl = String(t?.preview || '').trim();
+
+  if (previewUrl) {
+    state.streamUrl = previewUrl;
+    state.needsFile = false;
+
+    if (await playUrl(previewUrl)) {
+      state.loading = false;
+
+      btnDownload.disabled = false;
+      btnDownload.innerHTML = '<i class="fas fa-download"></i><span>Download</span>';
+
+      hint.textContent = 'Preview lagu. Durasi sekitar 30 detik.';
+      showActivity('Preview lagu', 'info', { sticky: true });
+      return;
+    }
+  }
+
+  // 3. Kedua sumber tidak berhasil.
+  state.loading = false;
+  state.streamUrl = '';
+  state.needsFile = true;
+
+  btnPlay.disabled = false;
+  btnPlay.innerHTML = '<i class="fas fa-cloud-arrow-up"></i><span>Choose MP3</span>';
+
+  btnDownload.disabled = true;
+  btnDownload.innerHTML = '<i class="fas fa-triangle-exclamation"></i><span>Unavailable</span>';
+
+  hint.textContent = previewUrl
+    ? 'Lagu tidak dapat diputar. Pemutaran penuh dan preview gagal.'
+    : 'Lagu tidak dapat diputar. Preview tidak tersedia.';
+
+  showActivity('Playback unavailable', 'error');
+}
 
     function openFromQueue(idx) {
       const i = Number(idx);
